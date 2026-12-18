@@ -48,6 +48,32 @@ namespace ClipRail
         static readonly string file = Path.Combine(Dir, "settings.ini");
         static readonly string peggedFile = Path.Combine(Dir, "pegged.txt");
         static Dictionary<string, string> values;
+        static bool settingsReadable = true, historyReadable = true;
+
+        // A locked profile must not prevent the tray from starting. Missing
+        // files are new profiles. Never overwrite one we could not read.
+        internal static string[] ReadProfile(string path)
+        {
+            try { return File.ReadAllLines(path); }
+            catch (FileNotFoundException) { return new string[0]; }
+            catch (DirectoryNotFoundException) { return new string[0]; }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (System.Security.SecurityException) { return null; }
+        }
+
+        internal static bool WriteProfile(string path, IEnumerable<string> lines)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllLines(path, lines);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
+        }
 
         static Dictionary<string, string> Values
         {
@@ -55,16 +81,19 @@ namespace ClipRail
             {
                 if (values != null) return values;
                 values = new Dictionary<string, string>();
-                try
+                var lines = ReadProfile(file);
+                settingsReadable = lines != null;
+                if (!settingsReadable)
                 {
-                    if (File.Exists(file))
-                        foreach (var line in File.ReadAllLines(file))
-                        {
-                            int i = line.IndexOf('=');
-                            if (i > 0) values[line.Substring(0, i)] = line.Substring(i + 1);
-                        }
+                    // Preserve a possible privacy pause until the user resumes.
+                    values["pauseAuto"] = "1";
+                    return values;
                 }
-                catch (IOException) { }
+                foreach (var line in lines)
+                {
+                    int i = line.IndexOf('=');
+                    if (i > 0) values[line.Substring(0, i)] = line.Substring(i + 1);
+                }
                 return values;
             }
         }
@@ -90,31 +119,23 @@ namespace ClipRail
         public static void SetString(string key, string value)
         {
             Values[key] = value;
-            try
-            {
-                Directory.CreateDirectory(Dir);
-                var lines = new List<string>();
-                foreach (var kv in Values) lines.Add(kv.Key + "=" + kv.Value);
-                File.WriteAllLines(file, lines);
-            }
-            catch (IOException) { }
+            if (!settingsReadable) return;
+            var lines = new List<string>();
+            foreach (var kv in Values) lines.Add(kv.Key + "=" + kv.Value);
+            WriteProfile(file, lines);
         }
 
         public static string[] Pegged
         {
             get
             {
-                try { return File.Exists(peggedFile) ? File.ReadAllLines(peggedFile) : new string[0]; }
-                catch (IOException) { return new string[0]; }
+                var entries = ReadProfile(peggedFile);
+                historyReadable = entries != null;
+                return entries ?? new string[0];
             }
             set
             {
-                try
-                {
-                    Directory.CreateDirectory(Dir);
-                    File.WriteAllLines(peggedFile, value);
-                }
-                catch (IOException) { }
+                if (historyReadable) WriteProfile(peggedFile, value);
             }
         }
 
@@ -124,8 +145,14 @@ namespace ClipRail
         {
             get
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                    return key != null && key.GetValue("ClipRail") != null;
+                try
+                {
+                    using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+                        return key != null && key.GetValue("ClipRail") != null;
+                }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+                catch (System.Security.SecurityException) { return false; }
             }
             set
             {

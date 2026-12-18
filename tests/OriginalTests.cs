@@ -67,6 +67,8 @@ namespace ClipRail
                 Check(Thumbnails.PixelSizeOf(edited).Width == 2 && File.ReadAllText(collision) == "keep"
                     && File.ReadAllBytes(original).SequenceEqual(png), "Editing a copy failed to preserve the source.");
                 Check(Directory.GetFiles(folder, "*.tmp").Length == 0, "Editor left temporary files behind.");
+                CheckCleanupSnapshot(folder, original, copy, edited);
+                CheckProfileAccess(folder);
                 Console.WriteLine("Original protection and history validation passed.");
             }
             finally
@@ -75,6 +77,44 @@ namespace ClipRail
                 if (Directory.Exists(directory)) Directory.Delete(directory);
                 Directory.Delete(folder);
             }
+        }
+
+        static void CheckCleanupSnapshot(string folder, string original, string changed, string linked)
+        {
+            string later = Path.Combine(folder, "new-after-confirmation.png");
+            var before = new[] { original, changed, linked }.Select(InboxEntry.Capture).ToArray();
+            try
+            {
+                File.Copy(original, later);
+                File.SetLastWriteTimeUtc(changed, File.GetLastWriteTimeUtc(changed).AddSeconds(10));
+                string[] eligible = { original, changed, later }; // The third original was just linked.
+                var files = InboxEntry.Confirmed(before, path => eligible.Contains(path));
+                Check(files.Length == 1 && files[0].Path == original, "Cleanup included a new, linked or modified file.");
+                File.AppendAllText(original, "changed while queued");
+                Check(!files[0].Unchanged(), "A queued file changed without detection.");
+            }
+            finally { File.Delete(later); }
+        }
+
+        static void CheckProfileAccess(string folder)
+        {
+            string profile = Path.Combine(folder, "settings.ini");
+            try
+            {
+                Check(Settings.ReadProfile(profile).Length == 0, "Missing profile should start empty.");
+                // Windows denies file access to a directory. Simulate restricted
+                // AppData without changing permissions on the user's profile.
+                Check(Settings.ReadProfile(folder) == null, "An inaccessible profile was treated as empty.");
+                Check(!Settings.WriteProfile(folder, new[] { "overwrite" }), "Denied settings write was reported as saved.");
+                Check(Settings.WriteProfile(profile, new[] { "key=value" }), "A writable profile failed.");
+                using (File.Open(profile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    Check(Settings.ReadProfile(profile) == null, "A locked profile was treated as empty.");
+                    Check(!Settings.WriteProfile(profile, new[] { "changed" }), "A locked profile was overwritten.");
+                }
+                Check(Settings.ReadProfile(profile).Single() == "key=value", "Original configuration lost.");
+            }
+            finally { File.Delete(profile); }
         }
 
         static PngBitmapEncoder EditedImage()

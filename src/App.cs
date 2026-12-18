@@ -658,9 +658,10 @@ namespace ClipRail
         /// are yours and stay.
         void EmptyInbox()
         {
-            var files = line.UnlinkedInboxFiles();
+            var files = line.UnlinkedInboxFiles().Select(InboxEntry.Capture).Where(file => file != null).ToArray();
             if (files.Length == 0) return;
-            int hanging = line.Items.Count(i => !i.Falling && line.IsInInbox(i.Id));
+            int hanging = line.Items.Count(i => !i.Falling &&
+                files.Any(file => String.Equals(file.Path, i.Path, StringComparison.OrdinalIgnoreCase)));
             var answer = MessageBox.Show(
                 string.Format(Loc.L(
                     "Move the {0} screenshots ClipRail caught to the Recycle Bin? {1} of them hang on the line and come down too.\n\n" +
@@ -672,7 +673,7 @@ namespace ClipRail
                 Loc.L("Delete caught screenshots", "Borrar capturas guardadas", "清空截图文件"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (answer != MessageBoxResult.Yes) return;
-            line.EmptyInbox(left =>
+            line.EmptyInbox(files, left =>
             {
                 if (left == 0) return;
                 MessageBox.Show(
@@ -799,7 +800,24 @@ namespace ClipRail
                 app.DispatcherUnhandledException += (s, e) => { Log(e.Exception); e.Handled = true; };
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Log(e.ExceptionObject as Exception);
                 Controller controller = null;
-                app.Startup += delegate { controller = new Controller(); };
+                app.Startup += delegate
+                {
+                    try { controller = new Controller(); }
+                    catch (Exception ex)
+                    {
+                        // The gesture error handler must not leave an invisible
+                        // process holding the single-instance mutex on startup.
+                        Log(ex);
+                        try
+                        {
+                            MessageBox.Show(Loc.L("ClipRail could not start. Check your profile permissions and try again.",
+                                "ClipRail no pudo iniciarse. Revisa los permisos de tu perfil e inténtalo de nuevo.",
+                                "ClipRail 无法启动。请检查用户目录的访问权限后重试。"),
+                                "ClipRail", MessageBoxButton.OK, MessageBoxImage.Error);
+                        }
+                        finally { app.Shutdown(1); }
+                    }
+                };
                 app.Exit += delegate { if (controller != null) controller.Shutdown(); };
                 app.Run();
             }

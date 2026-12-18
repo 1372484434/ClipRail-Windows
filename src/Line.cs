@@ -12,6 +12,45 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace ClipRail
 {
+    /// The version of a screenshot shown in the cleanup confirmation.
+    internal sealed class InboxEntry
+    {
+        public readonly string Path;
+        readonly long length;
+        readonly DateTime created, modified;
+
+        InboxEntry(FileInfo file)
+        {
+            Path = file.FullName;
+            length = file.Length;
+            created = file.CreationTimeUtc;
+            modified = file.LastWriteTimeUtc;
+        }
+
+        internal static InboxEntry Capture(string path)
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                return file.Exists ? new InboxEntry(file) : null;
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (System.Security.SecurityException) { return null; }
+        }
+
+        internal bool Unchanged()
+        {
+            var now = Capture(Path);
+            return now != null && now.length == length && now.created == created && now.modified == modified;
+        }
+
+        internal static InboxEntry[] Confirmed(IEnumerable<InboxEntry> snapshot, Func<string, bool> eligible)
+        {
+            return snapshot.Where(entry => eligible(entry.Path) && entry.Unchanged()).ToArray();
+        }
+    }
+
     /// One screenshot hanging on the line.
     class Pegged
     {
@@ -257,38 +296,30 @@ namespace ClipRail
         /// Whether EmptyInbox is still sending files to the Recycle Bin.
         public bool Emptying;
 
-        /// Sends every caught screenshot to the Recycle Bin and takes those
-        /// photos off the line. Files hanging from elsewhere stay put. Each
-        /// file takes the shell a moment, so it runs off the UI thread; done
-        /// gets the number of files that could not be removed.
-        public void EmptyInbox(Action<int> done)
+        /// Only recycle unchanged copies from the confirmation. New screenshots
+        /// and files linked while the dialog was open are outside that scope.
+        public void EmptyInbox(InboxEntry[] snapshot, Action<int> done)
         {
             if (Emptying) return;
-            var files = UnlinkedInboxFiles();
+            var files = InboxEntry.Confirmed(snapshot, path => !IsLinkedPath(path) && InInbox(path));
             if (files.Length == 0) { if (done != null) done(0); return; }
             Emptying = true;
-            var inbox = Items.Where(i => !i.Falling && IsInInbox(i.Id)).ToList();
-            for (int n = 0; n < inbox.Count; n++)
-            {
-                var item = inbox[n];
-                if (n == 0) Drop(item.Id, true);
-                else After(0.06 * n, delegate { Drop(item.Id, true); });
-            }
             if (SoundOn) Sounds.Rustle();
             var ui = Dispatcher.CurrentDispatcher;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 foreach (var f in files)
                 {
-                    if (!InInbox(f)) continue;
+                    if (!InInbox(f.Path) || !f.Unchanged()) continue;
                     // A file open elsewhere gets the shell's own retry or skip dialog.
-                    try { FileSystem.DeleteFile(f, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.DoNothing); }
+                    try { FileSystem.DeleteFile(f.Path, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.DoNothing); }
                     catch (Exception) { }
                 }
-                int left = files.Count(File.Exists);
+                int left = files.Count(f => f.Unchanged());
                 ui.BeginInvoke(new Action(delegate
                 {
                     Emptying = false;
+                    // Keep cards for changed or locked files on the line.
                     Prune();
                     if (done != null) done(left);
                 }));
