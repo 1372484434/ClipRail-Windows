@@ -22,9 +22,6 @@ namespace ClipRail
         readonly DispatcherTimer pending = new DispatcherTimer();
         FileSystemWatcher fsw;
         bool stopped;
-        /// Anything created after the app launched counts as new, even if it
-        /// landed before the watcher was ready.
-        readonly DateTime launch = DateTime.UtcNow;
 
         static readonly HashSet<string> imageExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
@@ -60,14 +57,15 @@ namespace ClipRail
                 waitForFolder.Start();
                 return;
             }
-            foreach (var f in Listing())
-                if (CreationTime(f) < launch) known.Add(f);
+            // Resuming must not import images written during the pause, even if
+            // they carry a future creation date or the machine clock changed.
+            var baseline = Listing();
+            if (baseline != null) known.UnionWith(baseline);
             Watch();
         }
 
         void Watch()
         {
-            Scan();
             try
             {
                 fsw = new FileSystemWatcher(Folder) { IncludeSubdirectories = false, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size };
@@ -79,6 +77,7 @@ namespace ClipRail
                 fsw.EnableRaisingEvents = true;
             }
             catch (Exception) { }
+            Scan();
         }
 
         public void Stop()
@@ -103,6 +102,7 @@ namespace ClipRail
         {
             if (stopped) return;
             var files = Listing();
+            if (files == null) return;
             bool retry = false;
             foreach (var f in files)
             {
@@ -127,7 +127,7 @@ namespace ClipRail
                                 && (File.GetAttributes(f) & FileAttributes.Hidden) == 0)
                     .OrderBy(CreationTime).ToList();
             }
-            catch (Exception) { return new List<string>(); }
+            catch (Exception) { return null; }
         }
 
         static DateTime CreationTime(string f)

@@ -10,7 +10,9 @@ namespace ClipRail
         // Keep two-digit filenames so sorting by name always reproduces click order.
         const int MaxSteps = 99;
 
-        public static string[] Export(string parentDirectory, IList<string> orderedPaths)
+        internal sealed class ImageChangedException : IOException { }
+
+        public static string[] Export(string parentDirectory, IList<string> orderedPaths, DateTime[] displayedWrites = null)
         {
             if (String.IsNullOrWhiteSpace(parentDirectory))
                 throw new ArgumentException("Choose an export folder.", "parentDirectory");
@@ -19,6 +21,8 @@ namespace ClipRail
             if (count < 1 || count > MaxSteps)
                 throw new ArgumentOutOfRangeException("orderedPaths", "Select between 1 and 99 screenshots.");
 
+            if (displayedWrites != null && displayedWrites.Length != count)
+                throw new ArgumentException("Each step needs its displayed timestamp.", "displayedWrites");
             string parent = Path.GetFullPath(parentDirectory);
             if (!Directory.Exists(parent)) throw new DirectoryNotFoundException(parent);
             var sources = new string[count];
@@ -49,6 +53,9 @@ namespace ClipRail
                     using (var input = File.Open(sources[i], FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
                         // Validate and copy through the same handle, without decoding or re-encoding.
+                        // Check while the file is open without write or delete sharing.
+                        if (displayedWrites != null && File.GetLastWriteTimeUtc(sources[i]) != displayedWrites[i])
+                            throw new ImageChangedException();
                         CheckSignature(input, Path.GetExtension(sources[i]));
                         input.Position = 0;
                         using (var output = File.Open(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))

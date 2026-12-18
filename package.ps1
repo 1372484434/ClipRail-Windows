@@ -37,6 +37,27 @@ try {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
 }
 
+# Smoke-test the exact archived executable on the ephemeral hosted runner only.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    $stage = Join-Path $env:RUNNER_TEMP ("ClipRail-" + [Guid]::NewGuid().ToString('N'))
+    [IO.Compression.ZipFile]::ExtractToDirectory($target, $stage)
+    $app = Start-Process -FilePath (Join-Path $stage 'ClipRail.exe') -PassThru
+    try {
+        if (!$app.WaitForInputIdle(12000)) { throw 'Packaged ClipRail did not start the UI loop.' }
+        Start-Sleep -Seconds 3
+        $settings = Join-Path $env:APPDATA 'ClipRail\settings.ini'
+        if ($app.HasExited -or !(Test-Path $settings) -or
+            !(Select-String -LiteralPath $settings -SimpleMatch 'welcomed=1' -Quiet) -or
+            (Test-Path (Join-Path $env:APPDATA 'ClipRail\error.log'))) {
+            throw 'Packaged ClipRail failed its first-run check.'
+        }
+        Write-Host 'PASS: packaged ClipRail.exe started with a responsive UI and first-run settings.'
+    } finally {
+        if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+        $app.Dispose()
+    }
+}
+
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
-Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Value "$hash  $name" -Encoding ascii
+[IO.File]::WriteAllText("$dist\SHA256SUMS.txt", "$hash  $name`n", [Text.Encoding]::ASCII)
 Write-Host "Packaged $target"

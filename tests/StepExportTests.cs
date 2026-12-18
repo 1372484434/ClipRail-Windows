@@ -37,9 +37,18 @@ namespace ClipRail
                     File.WriteAllBytes(paths[i], bytes[i]);
                 }
                 CheckFailures(output, paths[0], root);
+                var writes = paths.Select(File.GetLastWriteTimeUtc).ToArray();
+                writes[2] = writes[2].AddMinutes(-1);
+                try
+                {
+                    StepExport.Export(output, paths, writes);
+                    throw new Exception("Exported an image that changed after preview.");
+                }
+                catch (StepExport.ImageChangedException) { }
+                Check(!Directory.EnumerateFileSystemEntries(output).Any(), "Changed image left a partial export.");
                 CheckConcurrent(output, paths[0], bytes[0]);
 
-                string[] result = StepExport.Export(output, paths);
+                string[] result = StepExport.Export(output, paths, paths.Select(File.GetLastWriteTimeUtc).ToArray());
                 string folder = Path.GetDirectoryName(result[0]);
                 Check(Path.GetDirectoryName(folder) == output && Path.GetFileName(folder).StartsWith("ClipRail-"),
                     "Steps must be inside their own folder.");
@@ -50,7 +59,7 @@ namespace ClipRail
                     Check(File.ReadAllBytes(result[i]).SequenceEqual(bytes[i]), "Step bytes changed or reordered.");
                     Check(File.ReadAllBytes(paths[i]).SequenceEqual(bytes[i]), "Original file changed.");
                 }
-                Console.WriteLine("PASS: step order, original bytes, validation, cleanup and concurrent exports.");
+                Console.WriteLine("PASS: step order, original bytes, changed image detection, validation, cleanup and concurrent exports.");
             }
             finally
             {

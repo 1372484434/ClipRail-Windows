@@ -24,6 +24,7 @@ namespace ClipRail
                 OriginalTests.Run();
                 StepsWindowTests.Run();
                 HoverPreviewTests.Run();
+                RunWatcherTests();
                 RunWindowTests();
                 Console.WriteLine("All ClipRail tests passed.");
                 app.Shutdown();
@@ -72,6 +73,39 @@ namespace ClipRail
         static ImagePreviewWindow VisiblePreview()
         {
             return Application.Current.Windows.OfType<ImagePreviewWindow>().FirstOrDefault(w => w.IsVisible);
+        }
+
+        static void RunWatcherTests()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "cliprail-pause-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            var seen = new System.Collections.Generic.List<string>();
+            Func<ScreenshotWatcher> create = () => new ScreenshotWatcher(folder, seen.Add, delegate { });
+            var watcher = create();
+            try
+            {
+                watcher.Start();
+                File.WriteAllText(Path.Combine(folder, "queued.png"), "ready");
+                watcher.Stop();
+                string paused = Path.Combine(folder, "paused.png");
+                File.WriteAllText(paused, "paused");
+                File.SetCreationTimeUtc(paused, DateTime.UtcNow.AddHours(1));
+                Pump(360);
+                Check(seen.Count == 0, "A pending notification ran during pause.");
+                watcher = create();
+                watcher.Start();
+                Check(seen.Count == 0, "A paused file was imported on resume.");
+                string next = Path.Combine(folder, "new.png");
+                File.WriteAllText(next, "new");
+                for (int n = 0; n < 100 && seen.Count == 0; n++) Pump(40);
+                Check(seen.SequenceEqual(new[] { next }), "Resume should collect just the new file.");
+                Console.WriteLine("PASS: pause cancels queued events, skips paused files and resumes on the next file.");
+            }
+            finally
+            {
+                watcher.Stop();
+                Directory.Delete(folder, true);
+            }
         }
 
         static void RunWindowTests()

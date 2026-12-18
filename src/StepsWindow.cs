@@ -38,6 +38,7 @@ namespace ClipRail
             public Pegged Item;
             public Border Frame;
             public TextBlock Number;
+            public DateTime DisplayedWrite;
             public Button Button;
         }
 
@@ -163,6 +164,16 @@ namespace ClipRail
                     tiles.Add(tile);
                     gallery.Children.Add(tile.Button);
                 }
+                else if (tile.DisplayedWrite != item.LastWrite)
+                {
+                    // Re-adding a revised file requires a fresh selection.
+                    order.Remove(tile.Item);
+                    int index = tiles.IndexOf(tile);
+                    gallery.Children.RemoveAt(index);
+                    tile = MakeTile(item);
+                    tiles[index] = tile;
+                    gallery.Children.Insert(index, tile.Button);
+                }
                 if (item.Id == first && order.Count < 99 && !order.Contains(tile.Item)) order.Add(tile.Item);
             }
             Refresh();
@@ -194,7 +205,7 @@ namespace ClipRail
                                       BorderThickness = new Thickness(0), Background = Brushes.Transparent,
                                       Margin = new Thickness(6), ToolTip = name };
             button.Click += delegate { Toggle(item); };
-            return new Tile { Item = item, Number = number, Frame = frame, Button = button };
+            return new Tile { Item = item, Number = number, Frame = frame, Button = button, DisplayedWrite = item.LastWrite };
         }
 
         internal string[] OrderedPaths { get { return order.Select(p => p.Path).ToArray(); } }
@@ -250,16 +261,17 @@ namespace ClipRail
             try
             {
                 var images = await Task.Run(() => {
-                    var list = new List<Pegged>();
+                    var list = new List<Tuple<string, BitmapSource, DateTime>>();
                     foreach (string path in paths)
                     {
                         if (!Line.CanUseFile(path)) continue;
+                        DateTime stamp = Pegged.SafeWriteTime(path);
                         var thumb = Thumbnails.Load(path, 360);
-                        if (thumb != null) list.Add(new Pegged(path, thumb));
+                        if (thumb != null && stamp == Pegged.SafeWriteTime(path)) list.Add(Tuple.Create(path, thumb, stamp));
                     }
                     return list;
                 });
-                Include(images, Guid.Empty);
+                Include(images.Select(p => new Pegged(p.Item1, p.Item2) { LastWrite = p.Item3 }), Guid.Empty);
                 if (images.Count < paths.Length)
                     status.Text = Loc.L("Some images could not be read.", "No se pudieron leer algunas imágenes.", "已跳过无法读取的图片。");
             }
@@ -277,16 +289,24 @@ namespace ClipRail
                 parent = dialog.SelectedPath;
             }
             var paths = OrderedPaths;
+            var writes = order.Select(item => tiles.First(t => t.Item == item).DisplayedWrite).ToArray();
             SetBusy(true);
+            exported = null;
+            browse.Visibility = copy.Visibility = Visibility.Collapsed;
             status.Text = Loc.L("Saving copies…", "Guardando copias…", "正在保存副本…");
             try
             {
                 exported = await Task.Run(() => {
                     if (!paths.All(Line.CanUseFile)) throw new IOException();
-                    return StepExport.Export(parent, paths);
+                    return StepExport.Export(parent, paths, writes);
                 });
                 status.Text = String.Format(Loc.L("{0} files saved in {1}", "{0} archivos guardados en {1}", "已保存 {0} 张图片到 {1}"), paths.Length, FilePath.GetDirectoryName(exported[0]));
                 browse.Visibility = copy.Visibility = Visibility.Visible;
+            }
+            catch (StepExport.ImageChangedException)
+            {
+                status.Text = Loc.L("An image changed. Add it again and review the order.",
+                    "Una imagen cambió. Añádela de nuevo y comprueba el orden.", "有图片在预览后被改动。请重新添加该图片并确认顺序。");
             }
             catch (Exception)
             {
