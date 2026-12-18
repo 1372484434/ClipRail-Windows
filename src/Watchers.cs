@@ -160,6 +160,9 @@ namespace ClipRail
         readonly DispatcherTimer settle = new DispatcherTimer();
         IntPtr foregroundAtCapture;
         public bool Enabled;
+        public bool TextEnabled;
+        public Action<string> OnText;
+        public const int SearchKeyId = 0x5048, ComposeKeyId = 0x5049;
         public bool HotKeyRegistered;
         const int HotKeyId = 0x5045;
         /// The shortcuts you can choose: one starts a screenshot, one hangs
@@ -195,6 +198,14 @@ namespace ClipRail
             // The tool may write several formats in a row; read once it settles.
             settle.Interval = TimeSpan.FromSeconds(0.15);
             settle.Tick += delegate { settle.Stop(); Read(); };
+        }
+
+        public void RegisterTools(Action search, Action compose)
+        {
+            keyActions[ComposeKeyId] = compose;
+            SetKey(ComposeKeyId, new Shortcut(Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_SHIFT, 'N'));
+            keyActions[SearchKeyId] = search;
+            SetKey(SearchKeyId, new Shortcut(Native.MOD_CONTROL | Native.MOD_ALT, 'F'));
         }
 
         public void Dispose()
@@ -257,7 +268,7 @@ namespace ClipRail
                 keyActions[w.ToInt32()]();
                 handled = true;
             }
-            else if (msg == Native.WM_CLIPBOARDUPDATE && (Enabled || DateTime.UtcNow < armedUntil)
+            else if (msg == Native.WM_CLIPBOARDUPDATE && (Enabled || TextEnabled || DateTime.UtcNow < armedUntil)
                      && DateTime.UtcNow > ignoreUntil && !OwnedByUs())
             {
                 Trace.Write("clipboard update");
@@ -318,9 +329,19 @@ namespace ClipRail
             editArmed = false;
         }
 
+        internal static string ReadableText(IDataObject data)
+        {
+            if (data == null || !data.GetDataPresent(DataFormats.UnicodeText)
+                || data.GetDataPresent(DataFormats.FileDrop) || data.GetDataPresent(DataFormats.Bitmap)
+                || data.GetDataPresent("PNG") || data.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing")
+                || data.GetDataPresent("CanIncludeInClipboardHistory") || data.GetDataPresent("CanUploadToCloudClipboard")) return null;
+            var text = data.GetData(DataFormats.UnicodeText) as string;
+            return !String.IsNullOrWhiteSpace(text) && text.Length <= 100000 ? text : null;
+        }
+
         void Read()
         {
-            if ((!Enabled && DateTime.UtcNow >= armedUntil) || OwnedByUs()) return;
+            if ((!Enabled && !TextEnabled && DateTime.UtcNow >= armedUntil) || OwnedByUs()) return;
             BitmapSource image = null;
             for (int attempt = 0; attempt < 4 && image == null; attempt++)
             {
@@ -328,6 +349,12 @@ namespace ClipRail
                 {
                     var data = Clipboard.GetDataObject();
                     if (data == null) return;
+                    if (TextEnabled && OnText != null)
+                    {
+                        string text = ReadableText(data);
+                        if (text != null) { OnText(text); return; }
+                    }
+                    if (!Enabled && DateTime.UtcNow >= armedUntil) return;
                     // Only a bare image is a screenshot. A picture copied in a
                     // browser or a document comes with HTML, text or a file.
                     if (data.GetDataPresent(DataFormats.Html) || data.GetDataPresent(DataFormats.UnicodeText)

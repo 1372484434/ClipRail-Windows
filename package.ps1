@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $dist = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$name = 'ClipRail-Windows-0.1.0.zip'
+$name = 'ClipRail-Windows-0.2.0.zip'
 $target = Join-Path $dist $name
 $temp = Join-Path $dist "$([Guid]::NewGuid()).zip"
 

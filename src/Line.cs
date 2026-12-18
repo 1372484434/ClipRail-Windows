@@ -30,14 +30,38 @@ namespace ClipRail
         /// Seconds in a row the file has been missing, as the timer saw it.
         public int MissingTicks;
 
-        /// A sticky note rather than a picture.
-        public bool IsNote { get { return Notes.IsNote(Path); } }
+        string linkedReference;
+        public bool IsLinked { get { return linkedReference != null; } }
+        public string HistoryEntry { get { return linkedReference ?? Path; } }
+        public bool IsNote { get { return IsLinked ? LinkedFiles.IsText(Path) : Notes.IsNote(Path); } }
+        public bool IsDocument { get { return IsLinked && LinkedFiles.IsDocument(Path); } }
+        public bool IsImage { get { return Line.IsImagePath(Path); } }
+        public bool CanUse { get { return IsLinked ? LinkedFiles.CanLink(Path) : Line.CanUseFile(Path); } }
+        public string Url { get; private set; }
+        public bool IsLink { get { return Url != null; } }
+        public int NoteColor;
 
-        public Pegged(string path, BitmapSource thumb)
+        public Pegged(string path, BitmapSource thumb, string reference = null)
         {
             Path = path;
             Thumb = thumb;
+            linkedReference = reference;
             LastWrite = SafeWriteTime(path);
+            if (IsNote) RefreshNote();
+        }
+
+        internal void RefreshNote()
+        {
+            Url = IsLinked ? null : Notes.WebUrl(Notes.Read(Path));
+            NoteColor = Notes.ColorOf(Path);
+        }
+
+        internal void LinkOriginal(string reference, BitmapSource thumb)
+        {
+            linkedReference = reference;
+            Thumb = thumb;
+            LastWrite = SafeWriteTime(Path);
+            if (IsNote) RefreshNote();
         }
 
         public static DateTime SafeWriteTime(string path)
@@ -77,10 +101,14 @@ namespace ClipRail
         const string Timestamp = @" [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{6}(?: [1-9][0-9]*)?";
         static readonly Regex CaptureName = new Regex(@"\A(?:Screenshot|Captura|截图)" + Timestamp + @"\.png\z");
         static readonly Regex NoteName = new Regex(@"\A(?:Note|Nota|便签)" + Timestamp + @"\.txt\z");
+        static readonly Regex DeviceName = new Regex(
+            @"\A(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *(?:\.|\z)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly HashSet<string> ImageTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" };
 
         readonly bool persistent;
+        bool restoring;
 
         public Line() : this(true) { }
 
@@ -128,15 +156,42 @@ namespace ClipRail
         public Guid Hang(string path, bool quietly = false, bool flying = false)
         {
             if (!CanUseFile(path)) return Guid.Empty;
-            if (Items.Any(i => SamePath(i.Path, path) && !i.Falling)) return Guid.Empty;
+            return Attach(path, null, quietly, flying);
+        }
+
+        internal Guid Link(string path, bool quietly = false)
+        {
+            // Do not promote a file already committed to a pending cleanup.
+            if (!LinkedFiles.CanLink(path) || (Emptying && InInbox(path))) return Guid.Empty;
+            string reference;
+            try { reference = LinkedFiles.Protect(path); }
+            catch (Exception) { return Guid.Empty; }
+            return Attach(path, reference, quietly || !persistent, false);
+        }
+
+        Guid Attach(string path, string reference, bool quietly, bool flying)
+        {
+            var existing = Items.FirstOrDefault(i => !i.Falling && SamePath(i.Path, path));
+            if (existing != null && (reference == null || existing.IsLinked)) return Guid.Empty;
             var thumb = LoadThumb(path);
             if (thumb == null) return Guid.Empty;
-            var item = new Pegged(path, thumb) { Flying = flying };
+            if (existing != null)
+            {
+                // The watcher may have seen this screenshot before its owner
+                // explicitly picked it. Upgrade the same card and its history.
+                existing.LinkOriginal(reference, thumb);
+                Save();
+                Notify();
+                return existing.Id;
+            }
+            var item = new Pegged(path, thumb, reference) { Flying = flying };
             Items.Add(item);
-            // A full line lets the oldest photo fall off the far end.
+            // Prefer an ordinary older card. If every previous card was linked,
+            // make room for the new one by taking down the oldest reference.
             while (LiveCount > MaxItems)
             {
-                var oldest = Items.First(i => !i.Falling);
+                var oldest = Items.FirstOrDefault(i => !i.Falling && !i.IsLinked && i != item)
+                    ?? Items.First(i => !i.Falling);
                 Drop(oldest.Id, true);
             }
             Save();
@@ -189,6 +244,16 @@ namespace ClipRail
             catch (Exception) { return new string[0]; }
         }
 
+        public bool IsLinkedPath(string path)
+        {
+            return Items.Any(i => i.IsLinked && String.Equals(i.Path, path, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public string[] UnlinkedInboxFiles()
+        {
+            return InboxFiles().Where(path => !IsLinkedPath(path)).ToArray();
+        }
+
         /// Whether EmptyInbox is still sending files to the Recycle Bin.
         public bool Emptying;
 
@@ -199,7 +264,7 @@ namespace ClipRail
         public void EmptyInbox(Action<int> done)
         {
             if (Emptying) return;
-            var files = InboxFiles();
+            var files = UnlinkedInboxFiles();
             if (files.Length == 0) { if (done != null) done(0); return; }
             Emptying = true;
             var inbox = Items.Where(i => !i.Falling && IsInInbox(i.Id)).ToList();
@@ -233,7 +298,9 @@ namespace ClipRail
         /// Photos whose file was deleted or moved away fall off by themselves.
         public void Prune()
         {
-            foreach (var item in Items.Where(i => !i.Falling && !File.Exists(i.Path)).ToList())
+            // File watchers may fire between the temporary rename and replace
+            // of a linked file. Let the periodic check handle those cards.
+            foreach (var item in Items.Where(i => !i.Falling && !i.IsLinked && !File.Exists(i.Path)).ToList())
                 Drop(item.Id, true);
         }
 
@@ -254,28 +321,33 @@ namespace ClipRail
 
         static BitmapSource LoadThumb(string path)
         {
-            return Notes.IsNote(path) ? Notes.Thumb(path) : Thumbnails.Load(path, 480);
+            if (LinkedFiles.IsText(path)) return Notes.Thumb(path);
+            if (LinkedFiles.IsDocument(path)) return LinkedFiles.DocumentThumb(path);
+            return Thumbnails.Load(path, 480);
         }
 
         /// A note in another colour: saved with the note, redrawn at once.
         public void SetNoteColor(Guid id, int color)
         {
             var item = Find(id);
-            if (item == null || !item.IsNote || !CanUseFile(item.Path)) return;
+            if (item == null || !item.IsNote || !item.CanUse) return;
             Notes.SetColor(item.Path, color);
+            item.NoteColor = Notes.ColorOf(item.Path);
             var thumb = Notes.Thumb(item.Path);
             if (thumb != null) item.Thumb = thumb;
             Notify();
         }
 
-        public void Copy(Guid id)
+        public void Copy(Guid id) { Copy(id, false); }
+
+        public void Copy(Guid id, bool fileOnly)
         {
             var item = Find(id);
-            if (item == null || !CanUseFile(item.Path)) return;
+            if (item == null || !item.CanUse) return;
             try
             {
                 var data = new DataObject();
-                if (item.IsNote)
+                if (item.IsNote && !fileOnly)
                 {
                     // A note copies as its text, ready to paste anywhere.
                     string text = Notes.Read(item.Path);
@@ -284,10 +356,13 @@ namespace ClipRail
                 }
                 else
                 {
-                    var full = Thumbnails.Load(item.Path, 0);
-                    if (full != null) data.SetImage(full);
-                    var png = PngData(item.Path, full);
-                    if (png != null) data.SetData("PNG", new MemoryStream(png));
+                    if (item.IsImage && !fileOnly)
+                    {
+                        var full = Thumbnails.Load(item.Path, 0);
+                        if (full != null) data.SetImage(full);
+                        var png = PngData(item.Path, full);
+                        if (png != null) data.SetData("PNG", new MemoryStream(png));
+                    }
                     data.SetFileDropList(new StringCollection { item.Path });
                     data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes((int)DragDropEffects.Copy)));
                 }
@@ -346,9 +421,21 @@ namespace ClipRail
         public void Open(Guid id)
         {
             var item = Find(id);
-            if (item == null || !CanUseFile(item.Path)) return;
-            try { Process.Start(new ProcessStartInfo(item.Path) { UseShellExecute = true }); }
+            if (item == null || !item.CanUse) return;
+            try
+            {
+                if (item.IsLink && Notes.WebUrl(Notes.Read(item.Path)) == item.Url)
+                    Process.Start(new ProcessStartInfo(item.Url) { UseShellExecute = true });
+                else if (item.IsNote && item.IsLinked) EditText(item.Path);
+                else Process.Start(new ProcessStartInfo(item.Path) { UseShellExecute = true });
+            }
             catch (Exception) { System.Media.SystemSounds.Beep.Play(); }
+        }
+
+        static void EditText(string path)
+        {
+            var editor = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+            Process.Start(new ProcessStartInfo(editor, "\"" + path + "\"") { UseShellExecute = false });
         }
 
         /// Moves the file to the Recycle Bin and takes the photo off the line.
@@ -382,7 +469,7 @@ namespace ClipRail
         public bool IsInInbox(Guid id)
         {
             var item = Find(id);
-            return item != null && InInbox(item.Path);
+            return item != null && !item.IsLinked && InInbox(item.Path);
         }
 
         public static bool InInbox(string path)
@@ -409,19 +496,43 @@ namespace ClipRail
 
         // History is user-editable. Reject shell targets, relative paths, network
         // shares, alternate streams and disguised executables before any launch.
-        internal static bool CanUseFile(string path)
+        internal static bool IsRegularLocalFile(string path)
         {
             try
             {
                 if (String.IsNullOrEmpty(path) || path.Length < 4 || path[1] != ':' || path[2] != '\\'
                     || path.IndexOf(':', 2) >= 0 || path != Path.GetFullPath(path)) return false;
+                string current = Path.GetPathRoot(path);
+                if (new DriveInfo(current).DriveType == DriveType.Network) return false;
+                // Check ancestors before looking up their children. Never walk
+                // through a junction into a different directory or network share.
+                FileAttributes attributes = FileAttributes.Directory;
+                foreach (string name in path.Substring(current.Length).Split('\\'))
+                {
+                    if (DeviceName.IsMatch(name)) return false;
+                    current = Path.Combine(current, name);
+                    attributes = File.GetAttributes(current);
+                    if ((attributes & (FileAttributes.Device | FileAttributes.ReparsePoint)) != 0) return false;
+                }
+                return (attributes & FileAttributes.Directory) == 0;
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool IsImagePath(string path)
+        {
+            return ImageTypes.Contains(Path.GetExtension(path));
+        }
+
+        internal static bool CanUseFile(string path)
+        {
+            try
+            {
+                if (!IsRegularLocalFile(path)) return false;
                 string extension = Path.GetExtension(path);
                 bool note = extension.Equals(".txt", StringComparison.OrdinalIgnoreCase);
                 if (!note && !ImageTypes.Contains(extension)) return false;
-                if (new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Network) return false;
                 if (note && !ManagedPath(path, Notes.Folder, NoteName)) return false;
-                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.Device | FileAttributes.ReparsePoint)) != 0)
-                    return false;
                 if (!note)
                     using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                         StepExport.CheckSignature(file, extension);
@@ -436,7 +547,7 @@ namespace ClipRail
         public void Repoint(string from, string to)
         {
             if (!CanUseFile(to) || Notes.IsNote(to)) return;
-            var item = Items.FirstOrDefault(i => !i.Falling && SamePath(i.Path, from));
+            var item = Items.FirstOrDefault(i => !i.Falling && !i.IsLinked && i.IsImage && SamePath(i.Path, from));
             if (item == null) return;
             item.Path = to;
             item.LastWrite = Pegged.SafeWriteTime(to);
@@ -447,7 +558,7 @@ namespace ClipRail
         public bool IsOwn(Guid id)
         {
             var item = Find(id);
-            return item != null && (item.IsNote ? CanUseFile(item.Path) : InInbox(item.Path));
+            return item != null && !item.IsLinked && (item.IsNote ? CanUseFile(item.Path) : InInbox(item.Path));
         }
 
         /// Copy to the Desktop and leave both the card and its source in place.
@@ -458,7 +569,7 @@ namespace ClipRail
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             try
             {
-                CopyToFolder(item.Path, desktop);
+                CopyToFolder(item.Path, desktop, item.IsLinked);
             }
             catch (Exception)
             {
@@ -466,9 +577,9 @@ namespace ClipRail
             }
         }
 
-        internal static string CopyToFolder(string source, string folder)
+        internal static string CopyToFolder(string source, string folder, bool linked = false)
         {
-            if (!CanUseFile(source)) throw new InvalidDataException();
+            if (!(linked ? LinkedFiles.CanLink(source) : CanUseFile(source))) throw new InvalidDataException();
             if (!Directory.Exists(folder)) throw new DirectoryNotFoundException();
             string target = UniquePath(folder, Path.GetFileName(source));
             File.Copy(source, target, false);
@@ -490,15 +601,16 @@ namespace ClipRail
         public void Markup(Guid id)
         {
             var item = Find(id);
-            if (item == null || !CanUseFile(item.Path)) return;
+            if (item == null || !item.CanUse) return;
             if (item.IsNote)
             {
                 // Saving in Notepad redraws the note on the line.
-                try { Process.Start("notepad.exe", "\"" + item.Path + "\""); }
-                catch (Exception) { Open(id); }
+                try { EditText(item.Path); }
+                catch (Exception) { System.Media.SystemSounds.Beep.Play(); }
                 return;
             }
-            if (!InInbox(item.Path))
+            if (item.IsDocument) { Open(id); return; }
+            if (item.IsLinked || !InInbox(item.Path))
             {
                 string copy = null;
                 try
@@ -526,22 +638,23 @@ namespace ClipRail
         public void Reveal(Guid id)
         {
             var item = Find(id);
-            if (item == null || !CanUseFile(item.Path)) return;
+            if (item == null || !item.CanUse) return;
             try { Process.Start("explorer.exe", "/select,\"" + item.Path + "\""); }
             catch (Exception) { System.Media.SystemSounds.Beep.Play(); }
         }
 
-        void ReloadEdited()
+        internal void ReloadEdited()
         {
             bool changed = false;
             foreach (var item in Items.Where(i => !i.Falling))
             {
                 var stamp = Pegged.SafeWriteTime(item.Path);
-                if (stamp == item.LastWrite || stamp == DateTime.MinValue || !CanUseFile(item.Path)) continue;
+                if (stamp == item.LastWrite || stamp == DateTime.MinValue || !item.CanUse) continue;
                 var thumb = LoadThumb(item.Path);
                 if (thumb == null) continue;   // still being written, try next second
                 item.LastWrite = stamp;
                 item.Thumb = thumb;
+                if (item.IsNote) item.RefreshNote();
                 changed = true;
             }
             if (changed) Notify();
@@ -551,8 +664,16 @@ namespace ClipRail
 
         void Save()
         {
-            if (!persistent) return;
-            Settings.Pegged = Items.Where(i => !i.Falling).Select(i => i.Path).ToArray();
+            if (!persistent || restoring) return;
+            Settings.Pegged = Items.Where(i => !i.Falling).Select(i => i.HistoryEntry).ToArray();
+        }
+
+        internal Guid RestoreEntry(string entry)
+        {
+            if (!LinkedFiles.IsReference(entry)) return Hang(entry, true);
+            string path = LinkedFiles.Resolve(entry);
+            if (!LinkedFiles.CanLink(path)) return Guid.Empty;
+            return Attach(path, entry, true, false);
         }
 
         void Restore()
@@ -561,9 +682,9 @@ namespace ClipRail
             // bring everything back and let the next capture trim it.
             int max = MaxItems;
             MaxItems = int.MaxValue;
-            // Hang validates local file type and ownership before thumbnail loading.
-            try { foreach (var path in Settings.Pegged) Hang(path, true); }
-            finally { MaxItems = max; }
+            restoring = true;
+            try { foreach (var entry in Settings.Pegged) RestoreEntry(entry); }
+            finally { MaxItems = max; restoring = false; }
         }
 
         static bool SamePath(string a, string b)

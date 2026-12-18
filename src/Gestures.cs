@@ -114,7 +114,7 @@ namespace ClipRail
         {
             Guid id = card.Item.Id;
             string path = card.Item.Path;
-            if (!Line.CanUseFile(path)) { line.Prune(); return; }
+            if (!card.Item.CanUse) { line.Prune(); return; }
 
             var data = new DataObject();
             data.SetFileDropList(new StringCollection { path });
@@ -167,15 +167,32 @@ namespace ClipRail
                 menu.Items.Add(item);
             };
             bool owned = false;
-            if (Line.CanUseFile(card.Path))
+            if (card.CanUse)
             {
                 owned = line.IsOwn(id);
-                add(Loc.L("Copy", "Copiar", "复制"), () => line.Copy(id));
-                if (!card.IsNote)
+                if (!card.IsDocument)
+                    add(card.IsNote ? Loc.L("Copy text", "Copiar texto", "复制全文") : Loc.L("Copy", "Copiar", "复制"), () => line.Copy(id));
+                if (card.IsLinked)
+                    add(Loc.L("Copy file", "Copiar archivo", "复制文件"), () => line.Copy(id, true));
+                if (card.IsImage)
                     add(Loc.L("Share in steps…", "Compartir por pasos…", "按步骤分享…"), () => StepsWindow.Open(line, id));
-                add(Loc.L("Open", "Abrir", "打开"), () => line.Open(id));
-                add(owned ? Loc.L("Edit", "Editar", "编辑") : Loc.L("Edit a copy…", "Editar una copia…", "编辑副本…"),
-                    () => line.Markup(id));
+                if (card.IsNote)
+                {
+                    if (card.IsLink)
+                        add(Loc.L("Open link", "Abrir enlace", "打开链接"), () => line.Open(id));
+                    else if (!card.IsLinked)
+                        add(Loc.L("Open", "Abrir", "打开"), () => line.Open(id));
+                    add(card.IsLinked
+                        ? Loc.L("Edit original in Notepad", "Editar original en el Bloc de notas", "用记事本编辑原文件")
+                        : Loc.L("Edit in Notepad", "Editar en el Bloc de notas", "用记事本编辑"), () => line.Markup(id));
+                }
+                else
+                {
+                    add(Loc.L("Open", "Abrir", "打开"), () => line.Open(id));
+                    if (card.IsImage)
+                        add(owned ? Loc.L("Edit", "Editar", "编辑") : Loc.L("Edit a copy…", "Editar una copia…", "编辑副本…"),
+                            () => line.Markup(id));
+                }
                 add(Loc.L("Show in Explorer", "Mostrar en el Explorador", "在资源管理器中显示"), () => line.Reveal(id));
                 add(Loc.L("Copy to Desktop", "Copiar al Escritorio", "另存副本到桌面"), () => line.SaveToDesktop(id));
                 menu.Items.Add(new Separator());

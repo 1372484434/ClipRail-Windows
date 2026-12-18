@@ -156,7 +156,7 @@ namespace ClipRail
         {
             foreach (var item in items)
             {
-                if (item.Falling || item.IsNote || item.Thumb == null) continue;
+                if (item.Falling || !item.IsImage || item.Thumb == null) continue;
                 var tile = tiles.FirstOrDefault(t => String.Equals(t.Item.Path, item.Path, StringComparison.OrdinalIgnoreCase));
                 if (tile == null)
                 {

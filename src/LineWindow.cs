@@ -143,6 +143,7 @@ namespace ClipRail
         readonly Canvas slider = new Canvas();
         readonly Canvas rope = new Canvas();
         readonly Border hint = new Border();
+        readonly RailActions tools;
         readonly Dictionary<Guid, CardView> cards = new Dictionary<Guid, CardView>();
         readonly TranslateTransform slide = new TranslateTransform(0, -(Layout.PanelHeight + 12));
         readonly Spring slideSpring = new Spring(0.42, 0.82, -(Layout.PanelHeight + 12));
@@ -177,11 +178,14 @@ namespace ClipRail
             hint.IsHitTestVisible = false;
             hint.Child = new TextBlock
             {
-                Text = Loc.L("Take a screenshot or open Share in steps from the tray", "Haz una captura o abre Compartir por pasos en la bandeja",
-                             "截一张图，或右键托盘图标选择「按步骤分享」"),
+                Text = Loc.L("Use + for a note or drop a file on the paperclip", "Usa + o suelta un archivo en el clip",
+                             "点右侧 ＋ 写便签，或把文件拖到回形针上"),
                 FontSize = 12, FontWeight = FontWeights.Medium, Foreground = new SolidColorBrush(Color.FromRgb(70, 70, 70))
             };
             slider.Children.Add(hint);
+            tools = new RailActions(line);
+            Canvas.SetZIndex(tools, 5);
+            slider.Children.Add(tools);
             var root = new Canvas { ClipToBounds = true };
             root.Children.Add(slider);
             Content = root;
@@ -235,6 +239,12 @@ namespace ClipRail
         }
 
         /// The photo under a point in screen pixels, if any.
+        public bool OnTools(Native.POINT p)
+        {
+            return new Rect(DipWidth - RailActions.Right - RailActions.Span, RailActions.Top + slide.Y,
+                            RailActions.Span, RailActions.Tall).Contains(ToLocal(p));
+        }
+
         public Guid PhotoAt(Native.POINT p)
         {
             var local = ToLocal(p);
@@ -345,6 +355,8 @@ namespace ClipRail
 
             double width = DipWidth;
             DrawRope(width);
+            Canvas.SetLeft(tools, width - RailActions.Right - RailActions.Span);
+            Canvas.SetTop(tools, RailActions.Top);
 
             // Tucked away, the whole line waits above the top edge and slides
             // out from under it, the way an auto-hiding taskbar does.

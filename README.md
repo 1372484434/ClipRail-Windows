@@ -6,6 +6,13 @@
 
 [下载 Windows 开发版](https://github.com/1372484434/ClipRail-Windows/releases) · [macOS 版](https://github.com/1372484434/ClipRail) · [项目选型](docs/selection.zh-CN.md) · [同类工具与用户反馈](docs/industry-research.zh-CN.md)
 
+## 0.2.0 新功能
+
+- **新建便签**。按 Ctrl + Alt + T 展开顶部栏，点右侧 **＋** 或按 Ctrl + Alt + Shift + N。输入后按 Ctrl + Enter 保存，还可选纸张颜色。单击便签复制全文。单独一条 HTTP 或 HTTPS 网址可以双击打开。
+- **挂载原文件**。把本机文件拖到右侧回形针，或在托盘菜单选「挂载原文件」。支持 TXT、Markdown、图片、PDF 和普通 DOCX、XLSX、PPTX。卡片显示关联标记。打开卡片可用原应用继续工作，取下只会解除关联。文件移动或改名后可能要重新挂载。
+- **关联记事本文件**。先在记事本将原文保存为本地 TXT。用托盘菜单「关联记事本文件」选中它，或选择已有的 .md / .markdown 文件。右键卡片编辑，按 Ctrl + S 保存到原路径，卡片会刷新。编辑会写入原文件。没有保存的记事本标签页不会被读取。建议使用不超过 4 MiB 的 UTF-8 文本或带 BOM 的 Unicode 文本。
+- **搜索和收集**。Ctrl + Alt + F 按文字、链接和文件名搜索当前卡片，按回车复制。托盘的「自动保存复制的文字和链接」需单独开启，会把复制的内容保存为本地文件，可能包含敏感信息。未开启时，仍可用 Ctrl + Alt + N 手动挂上复制的文字。
+
 ## 先试一次「按步骤分享」
 
 假设你先截到了报错，又回头截了入口和操作过程。你可以这样把问题讲清楚。
@@ -33,13 +40,13 @@
 
 - 默认留意系统截图目录的新图片。剪贴板图片自动保存默认关闭，开启后也可能保存从其他软件复制的纯图片。暂停自动收集会停止这两个来源，不影响手动操作，也不会清除已经收集的内容。
 - 主动使用内置截图命令时，会等待至多 60 秒以读取下一张纯剪贴板图片。取消 Windows 截图后，在此期间复制的图片也可能进入标注窗口。可用「暂停自动收集」取消已有的等待。
-- ClipRail 自存的图片和便签位于 %LOCALAPPDATA%\ClipRail\Screenshots 与 %LOCALAPPDATA%\ClipRail\Notes。设置和挂在栏上的文件路径位于 %APPDATA%\ClipRail。请将这些目录留给应用使用。程序按专用目录、文件名和类型判断哪些文件由它管理。
+- ClipRail 自存的图片和便签位于 %LOCALAPPDATA%\ClipRail\Screenshots 与 %LOCALAPPDATA%\ClipRail\Notes。已关联文件路径使用当前 Windows 用户的 DPAPI 保护，便签正文仍是可读的文本文件。设置和卡片记录位于 %APPDATA%\ClipRail。请将这些目录留给应用使用。程序按专用目录、文件名和类型判断哪些文件由它管理。
 - 点叉或「取下」只移除卡片。系统目录原图标注时另存副本。清理自存截图会先请求确认，便签和其他目录的原图不在清理范围内。自存文件和导出文件没有定时清理功能。
 - 程序没有内置上传或遥测。导出到同步盘时，所在目录仍受你的同步设置影响。网络路径和部分 OneDrive 占位文件会被跳过，建议选普通本地文件。
 
 ## 运行和构建
 
-面向 Windows 10 / 11，使用 .NET Framework 4.8 和 WPF。便携开发版，无需安装，无需管理员权限。程序尚未进行代码签名，Windows 可能提示未知发布者。可在 PowerShell 中用 `Get-FileHash .\ClipRail-Windows-0.1.0.zip -Algorithm SHA256` 对照发布页的 SHA256SUMS.txt。请保留系统安全防护。
+面向 Windows 10 / 11，使用 .NET Framework 4.8 和 WPF。便携开发版，无需安装，无需管理员权限。程序尚未进行代码签名，Windows 可能提示未知发布者。可在 PowerShell 中用 `Get-FileHash .\ClipRail-Windows-0.2.0.zip -Algorithm SHA256` 对照发布页的 SHA256SUMS.txt。请保留系统安全防护。
 
 在 Windows PowerShell 的仓库根目录执行以下命令。使用系统 .NET Framework 的 C# 编译器，无需另装 NuGet 包。
 
@@ -49,7 +56,7 @@
 .\package.ps1
 ```
 
-打包脚本会重新编译、运行测试，成功后在 dist 目录生成压缩包和校验文件。自动测试覆盖图像预览、选图窗口、暂停与恢复、原图保护和文件导出。GitHub 托管的 Windows 环境还会解压并启动发行包检查首次运行。快捷键冲突、真实多屏缩放、拖放到不同软件和中文输入法仍需实机验证。此版未实现 macOS 版的本地 OCR 搜索。
+打包脚本会重新编译、运行测试，成功后在 dist 目录生成压缩包和校验文件。自动测试覆盖便签、原件关联和恢复、图像预览、选图窗口、暂停与恢复、原图保护和文件导出。GitHub 托管的 Windows 环境还会解压并启动发行包检查首次运行。快捷键冲突、真实多屏缩放、拖放到不同软件和中文输入法仍需实机验证。此版未实现 macOS 版的本地 OCR 搜索。
 
 ## 来源与许可
 

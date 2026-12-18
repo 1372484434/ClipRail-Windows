@@ -22,6 +22,9 @@ namespace ClipRail
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 StepExportTests.Run();
                 OriginalTests.Run();
+                LinkTests.Run();
+                TestTextCapture();
+                TestNoteRoundTrip();
                 StepsWindowTests.Run();
                 HoverPreviewTests.Run();
                 RunWatcherTests();
@@ -73,6 +76,47 @@ namespace ClipRail
         static ImagePreviewWindow VisiblePreview()
         {
             return Application.Current.Windows.OfType<ImagePreviewWindow>().FirstOrDefault(w => w.IsVisible);
+        }
+
+        static void TestTextCapture()
+        {
+            var d = new DataObject();
+            d.SetText("ClipRail 春天\n第二行", TextDataFormat.UnicodeText);
+            Check(ClipboardCatcher.ReadableText(d) == "ClipRail 春天\n第二行", "Unicode text changed");
+            Check(RailSearch.Matches("ClipRail 春天\n第二行", "春天 rail"), "Search missed two words");
+            Check(!RailSearch.Matches("ClipRail 春天", "summer"), "Unrelated search hit");
+            d.SetData("ExcludeClipboardContentFromMonitorProcessing", new byte[1]);
+            Check(ClipboardCatcher.ReadableText(d) == null, "Private clipboard text was accepted.");
+            d = new DataObject();
+            d.SetText(new string('a', 100001), TextDataFormat.UnicodeText);
+            Check(ClipboardCatcher.ReadableText(d) == null, "Oversize clipboard text was accepted.");
+            Console.WriteLine("PASS: Unicode note search, exclusion marker and size limit.");
+        }
+
+        static void TestNoteRoundTrip()
+        {
+            // Never touch a developer's clipboard or their real notes in local tests.
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted") return;
+            const string sample = "ClipRail 中文便签\n第一步 → 第二步";
+            var line = new Line(false);
+            string path = Notes.Create(sample);
+            try
+            {
+                Guid id = line.Hang(path, true);
+                Check(id != Guid.Empty && line.IsOwn(id), "Created note did not hang.");
+                var controls = new RailActions(line);
+                var search = new RailSearch(line);
+                search.Show();
+                Pump(80);
+                search.Close();
+                line.Copy(id);
+                Pump(120);
+                Check(Clipboard.GetText() == sample, "Note clipboard round trip failed.");
+                Check(controls.Child != null, "Rail controls not built.");
+                Console.WriteLine("PASS: fresh UTF-8 note, WPF search, real Windows clipboard round trip.");
+            }
+            finally { File.Delete(path); }
         }
 
         static void RunWatcherTests()

@@ -81,6 +81,9 @@ namespace ClipRail
             catcher = new ClipboardCatcher(Capture, Toggle, Snip, HangNote) { Enabled = CatchClipboard && !paused };
             LoadKey(ClipboardCatcher.SnipKeyId, "snipKey", Shortcut.DefaultSnip);
             LoadKey(ClipboardCatcher.NoteKeyId, "noteKey", Shortcut.DefaultNote);
+            catcher.RegisterTools(() => RailSearch.Open(line), () => NoteComposer.Open(line));
+            catcher.OnText = AddText;
+            catcher.TextEnabled = !paused && Settings.Get("catchText");
             StartWatcher();
             SetUpTray();
             WatchBandClicks();
@@ -168,9 +171,23 @@ namespace ClipRail
             Settings.Set("pauseAuto", paused);
             catcher.CancelPending();
             catcher.Enabled = CatchClipboard && !paused;
+            catcher.TextEnabled = !paused && Settings.Get("catchText");
             if (paused) watcher.Stop();
             else StartWatcher();
             tray.Text = paused ? Loc.L("ClipRail · Paused", "ClipRail · En pausa", "ClipRail · 已暂停自动收集") : "ClipRail";
+        }
+
+        void ToggleText()
+        {
+            bool enabling = !Settings.Get("catchText");
+            if (enabling && MessageBox.Show(Loc.L(
+                "New copied text and links, including sensitive information, will be saved as local text files until you delete them. Continue?",
+                "Los textos y enlaces copiados, incluso datos privados, se guardarán como archivos locales hasta que los elimines. ¿Continuar?",
+                "开启后，新复制的文字和链接会自动保存为本地文本文件，可能包含敏感信息。取下卡片或关闭收集不会删除文件。是否开启？")
+                + "\n\n" + Notes.Folder, "ClipRail", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No)
+                != MessageBoxResult.Yes) return;
+            Settings.Set("catchText", enabling);
+            catcher.TextEnabled = enabling && !paused;
         }
 
         void SetCatching(bool on)
@@ -251,7 +268,7 @@ namespace ClipRail
                 }
                 HangCapture(path, from);
             }
-            else if (Line.InInbox(path))
+            else if (Line.InInbox(path) && !line.IsLinkedPath(path))
             {
                 // Cancel removes only the temporary capture made by this operation.
                 try { File.Delete(path); }
@@ -313,8 +330,13 @@ namespace ClipRail
                     Forms.ToolTipIcon.Info);
                 return;
             }
+            AddText(text);
+        }
+
+        void AddText(string text)
+        {
             // The same text again just shows the note already there.
-            var same = line.Items.FirstOrDefault(i => !i.Falling && i.IsNote && Notes.Read(i.Path) == text);
+            var same = line.Items.FirstOrDefault(i => !i.Falling && i.IsNote && line.IsOwn(i.Id) && Notes.Read(i.Path) == text);
             if (same != null)
             {
                 wanted = true;
@@ -352,6 +374,7 @@ namespace ClipRail
             string copy = Line.InInbox(path) ? path : twin;
             string saved = copy == path ? twin : path;
             if (!Line.InInbox(copy) || !Line.CanUseFile(saved) || Line.InInbox(saved)) return;
+            if (line.IsLinkedPath(copy)) return;
             line.Repoint(copy, saved);
             try { File.Delete(copy); }
             catch (Exception) { }
@@ -534,7 +557,7 @@ namespace ClipRail
                     {
                         bandSuppressed = true;
                         hotZoneSince = null;
-                        if (isRevealed && line.PhotoAtCursorIsNone(panel, info.pt))
+                        if (isRevealed && line.PhotoAtCursorIsNone(panel, info.pt) && !panel.OnTools(info.pt))
                         {
                             pinned = false;
                             SetRevealed(false);
@@ -613,14 +636,14 @@ namespace ClipRail
             }
             Guid over = panel.PhotoAt(mouse);
             line.HoverId = over;
-            panel.SetClickThrough(over == Guid.Empty && line.PressedId == Guid.Empty);
+            panel.SetClickThrough(!panel.OnTools(mouse) && over == Guid.Empty && line.PressedId == Guid.Empty);
             if (!isPresent || !isRevealed || buttonDown || line.PressedId != Guid.Empty || FullScreen.IsActive(panel.Screen))
                 preview.Hide();
             else
             {
                 // A note shows all it has on its card; there is no picture to enlarge.
                 var item = line.Find(over);
-                preview.Update(item != null && item.IsNote ? null : item, panel.HoverFrame(over), panel.Screen, now);
+                preview.Update(item != null && item.IsImage ? item : null, panel.HoverFrame(over), panel.Screen, now);
             }
         }
 
@@ -635,7 +658,7 @@ namespace ClipRail
         /// are yours and stay.
         void EmptyInbox()
         {
-            var files = Line.InboxFiles();
+            var files = line.UnlinkedInboxFiles();
             if (files.Length == 0) return;
             int hanging = line.Items.Count(i => !i.Falling && line.IsInInbox(i.Id));
             var answer = MessageBox.Show(
@@ -689,6 +712,13 @@ namespace ClipRail
                                         : Loc.L("Show line", "Mostrar tendedero", "放下绳子"), Toggle);
             if (catcher.HotKeyRegistered) toggle.ShortcutKeyDisplayString = "Ctrl+Alt+T";
 
+            var compose = add(Loc.L("New note…", "Nueva nota…", "新建便签…"), () => NoteComposer.Open(line));
+            if (catcher.Holds(ClipboardCatcher.ComposeKeyId)) compose.ShortcutKeyDisplayString = "Ctrl+Alt+Shift+N";
+            add(Loc.L("Link original files…", "Vincular archivos originales…", "挂载原文件…"), () => LinkedFiles.Pick(line, false));
+            add(Loc.L("Link a Notepad file…", "Vincular archivo del Bloc de notas…", "关联记事本文件…"), () => LinkedFiles.Pick(line, true));
+            var find = add(Loc.L("Find on ClipRail…", "Buscar en ClipRail…", "搜索卡片…"), () => RailSearch.Open(line));
+            if (catcher.Holds(ClipboardCatcher.SearchKeyId)) find.ShortcutKeyDisplayString = "Ctrl+Alt+F";
+            menu.Items.Add(new Forms.ToolStripSeparator());
             int snipId = ClipboardCatcher.SnipKeyId, noteId = ClipboardCatcher.NoteKeyId;
             var snip = add(Loc.L("Take a screenshot", "Hacer una captura", "截图"), Snip);
             if (catcher.Holds(snipId)) snip.ShortcutKeyDisplayString = catcher.KeyOf(snipId).ToString();
@@ -706,7 +736,7 @@ namespace ClipRail
 
             add(Loc.L("Take everything down", "Descolgar todo", "全部取下"), line.Clear).Enabled = line.LiveCount > 0;
 
-            int caught = Line.InboxFiles().Length;
+            int caught = line.UnlinkedInboxFiles().Length;
             add(string.Format(Loc.L("Delete caught screenshots ({0})…", "Borrar capturas guardadas ({0})…", "清空截图文件（{0} 个）…"), caught),
                 EmptyInbox).Enabled = caught > 0 && !line.Emptying;
 
@@ -715,6 +745,14 @@ namespace ClipRail
                                () => { if (CatchClipboard) SetCatching(false); else OfferCatching(); });
             catching.Checked = CatchClipboard;
             catching.Enabled = !paused;
+            var textCapture = add(Loc.L("Save copied text and links", "Guardar textos y enlaces copiados", "自动保存复制的文字和链接"), ToggleText);
+            textCapture.Checked = Settings.Get("catchText");
+            textCapture.Enabled = !paused;
+            add(Loc.L("Open notes folder", "Abrir carpeta de notas", "打开便签文件夹"), () =>
+            {
+                Directory.CreateDirectory(Notes.Folder);
+                Process.Start("explorer.exe", "\"" + Notes.Folder + "\"");
+            });
 
             add(Loc.L("Open screenshots folder", "Abrir carpeta de capturas", "打开截图文件夹"), () =>
             {

@@ -116,6 +116,15 @@ namespace ClipRail
         readonly Border frame = new Border();
         readonly Image photo = new Image();
         readonly Grid cross = new Grid();
+        readonly Border linkedBadge = new Border
+        {
+            Width = 19, Height = 19, CornerRadius = new CornerRadius(10), Margin = new Thickness(3),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom,
+            Background = new SolidColorBrush(Color.FromRgb(24, 83, 156)), IsHitTestVisible = false,
+            Child = new TextBlock { FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 11,
+                Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center }
+        };
         readonly Border copiedLabel = new Border();
         readonly StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal };
         /// Notes only: one dot per paper colour, the current one ticked.
@@ -174,6 +183,7 @@ namespace ClipRail
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             });
             frameHost.Children.Add(cross);
+            frameHost.Children.Add(linkedBadge);
 
             frameHost.RenderTransform = scale;
             frameHost.Background = Brushes.Transparent;
@@ -285,6 +295,12 @@ namespace ClipRail
             if (ReferenceEquals(shownThumb, Item.Thumb)) return;
             shownThumb = Item.Thumb;
             photo.Source = Item.Thumb;
+            linkedBadge.Visibility = Item.IsLinked || Item.IsLink ? Visibility.Visible : Visibility.Collapsed;
+            ((TextBlock)linkedBadge.Child).Text = Item.IsLink ? "\uE774" : "\uE71B";
+            frameHost.ToolTip = Item.IsLink ? Item.Url : Item.IsLinked
+                ? (Item.IsNote ? Loc.L("Notepad saves to the original file", "El Bloc de notas guarda en el original", "记事本会保存到原文件")
+                               : Loc.L("Linked file", "Archivo vinculado", "已挂载原文件")) + Environment.NewLine + Item.Path
+                : null;
             var p = Frame.PhotoSize(Item.Thumb.PixelWidth, Item.Thumb.PixelHeight);
             card = Frame.CardSize(Item.Thumb.PixelWidth, Item.Thumb.PixelHeight);
             photo.Width = p.Width;
@@ -436,7 +452,7 @@ namespace ClipRail
                 swatches.Opacity = actions.Opacity;
                 swatches.IsHitTestVisible = showActions;
                 swatches.RenderTransform = actions.RenderTransform;
-                int color = Notes.ColorOf(Item.Path);
+                int color = Item.NoteColor;
                 if (color != shownColor)
                 {
                     shownColor = color;

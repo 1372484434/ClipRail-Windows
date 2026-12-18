@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,11 +10,8 @@ using System.Windows.Shapes;
 
 namespace ClipRail
 {
-    /// Sticky notes: copied text hung on the line. Each note is a plain .txt
-    /// file in ClipRail's own folder, so it survives a restart, opens and edits
-    /// in Notepad, and drags into any app like a screenshot does. On the line
-    /// it is drawn as a small sheet of paper, rendered to an image so the
-    /// cards, the drag ghost and the falling animation treat it like a photo.
+    /// ClipRail creates UTF-8 notes in its own folder. Explicitly linked text
+    /// stays at the user's path. Only the external editor writes to that file.
     static class Notes
     {
         public static readonly string Folder = System.IO.Path.Combine(
@@ -29,6 +27,7 @@ namespace ClipRail
         };
 
         public const int ColorCount = 4;
+        public static Color Paper(int color) { return Palette[Clamp(color), 0]; }
 
         /// The swatch shown for a colour, a little deeper than the paper.
         public static Color Swatch(int color)
@@ -52,6 +51,8 @@ namespace ClipRail
         /// Writes a new note and returns its file.
         public static string Create(string text)
         {
+            if (String.IsNullOrWhiteSpace(text) || text.IndexOf('\0') >= 0)
+                throw new ArgumentException("Enter some text.", "text");
             Directory.CreateDirectory(Folder);
             string name = Loc.L("Note", "Nota", "便签") + " " + DateTime.Now.ToString("yyyy-MM-dd HHmmss") + ".txt";
             string path = Line.UniquePath(Folder, name);
@@ -66,9 +67,35 @@ namespace ClipRail
             try
             {
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var r = new StreamReader(fs, Encoding.UTF8, true)) return r.ReadToEnd();
+                {
+                    // Limit reads of arbitrary external files. Accept UTF-8 and
+                    // Unicode with a BOM. Empty files are useful Notepad targets.
+                    if (!IsNote(path) && fs.Length > 4 * 1024 * 1024) return null;
+                    using (var r = new StreamReader(fs, new UTF8Encoding(false, true), true))
+                    {
+                        string text = r.ReadToEnd();
+                        return text.IndexOf('\0') >= 0 ? null : text;
+                    }
+                }
             }
             catch (Exception) { return null; }
+        }
+
+        // Only an explicit open gesture may launch a browser. Keep credentials,
+        // multiline notes, local file URLs and non-web protocols as plain text.
+        public static string WebUrl(string text)
+        {
+            if (String.IsNullOrWhiteSpace(text) || text.Length > 8192) return null;
+            string value = text.Trim();
+            if (!value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                && !value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return null;
+            foreach (char c in value)
+                if (c == '\\' || c == '"' || Char.IsWhiteSpace(c) || Char.IsControl(c)
+                    || Char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format) return null;
+            Uri url;
+            if (!Uri.TryCreate(value, UriKind.Absolute, out url) || !url.IsWellFormedOriginalString()
+                || String.IsNullOrEmpty(url.Host) || !String.IsNullOrEmpty(url.UserInfo)) return null;
+            return url.AbsoluteUri;
         }
 
         public static int ColorOf(string path)
@@ -82,13 +109,22 @@ namespace ClipRail
             Settings.SetString(ColorKey(path), Clamp(color).ToString());
         }
 
-        static string ColorKey(string path) { return "noteColor:" + System.IO.Path.GetFileName(path); }
+        static string ColorKey(string path)
+        {
+            if (IsNote(path)) return "noteColor:" + System.IO.Path.GetFileName(path);
+            // Two projects often both have a README.md. Keep their colours
+            // separate without putting the original paths in settings.ini.
+            using (var hash = SHA256.Create())
+                return "linkedColor:" + BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
+        }
 
         /// The note as drawn on its card, or null if the file cannot be read.
         public static BitmapSource Thumb(string path)
         {
             string text = Read(path);
-            return text == null ? null : Render(text, ColorOf(path));
+            if (text == null) return null;
+            if (String.IsNullOrWhiteSpace(text)) text = System.IO.Path.GetFileName(path);
+            return Render(text, ColorOf(path));
         }
 
         /// A sheet of paper, 136 by 88 points, drawn at three times that so it
@@ -102,7 +138,9 @@ namespace ClipRail
             var edge = Palette[color, 1];
             var ink = new SolidColorBrush(Palette[color, 2]);
 
-            text = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Replace('\t', ' ').Trim();
+            text = (text ?? "").Trim();
+            if (text.Length > 512) text = text.Substring(0, 512);
+            text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace('\t', ' ');
             bool brief = text.Length <= 24 && text.IndexOf('\n') < 0;
 
             var root = new Grid { Width = W, Height = H };
