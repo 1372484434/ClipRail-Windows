@@ -20,5 +20,5 @@ jobs:
           name: ClipRail-Windows
           if-no-files-found: error
           path: |
-            dist/ClipRail-Windows-0.1.0.zip
+            dist/ClipRail-Windows-*.zip
             dist/SHA256SUMS.txt
