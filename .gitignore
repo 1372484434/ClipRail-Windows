@@ -1,0 +1,9 @@
+build/
+dist/
+.tmp/
+.vs/
+bin/
+obj/
+.DS_Store
+*.user
+*.log
